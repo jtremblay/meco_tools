@@ -1,160 +1,90 @@
 #!/usr/bin/env python3
- 
-"""Takes input in hmmsearch of genes vs pfam-A db. (parsed output that is...)
-and an abundance (gene count) table and output a PFAM domain abundance table.
+
+"""Takes the parsed hmmsearch output of genes against Pfam-A and a gene abundance table
+(genes x samples), and writes a Pfam domain abundance table: for each domain, the sum of the
+abundances of its genes.
+
+The abundance table is read one line at a time: only the gene to domain assignment and one row
+of sums per domain are kept in memory, whatever the number of samples.
+
+A gene listed under several domains counts for the first of them, in the order in which domains
+first appear in the hmmsearch table, and domains are written in that order. Sums use the
+compensated summation of Python's sum() (Python 3.12 and later), so the values are those of the
+previous version of this script, which kept the row of every annotated gene in memory.
 Julien Tremblay - jtremblay514@gmail.com
 """
- 
-import os
-import sys
+
 import argparse
-import re
 import csv
-import itertools
-from collections import defaultdict
-import operator
+import sys
+
 import numpy as np
-import pprint
+
+
+def sum_by_annotation(annotation_rows, abundance, first_column, out):
+    """Writes the abundance table of `abundance` (an open genes x samples table) summed by
+    annotation. annotation_rows yields (annotation, gene_id) in the order of the annotation file.
+    """
+    order = {}      # annotation -> index, in order of first appearance
+    owner = {}      # gene_id -> index of the first annotation listing it
+    for annotation, gene_id in annotation_rows:
+        index = order.setdefault(annotation, len(order))
+        previous = owner.get(gene_id)
+        if previous is None or index < previous:
+            owner[gene_id] = index
+    sys.stderr.write("Completed hashing the annotation table: {0} annotations, {1} genes\n".format(len(order), len(owner)))
+
+    header = abundance.readline().rstrip("\n").split("\t")
+    header[0] = first_column
+    n_samples = len(header) - 1
+    sums = np.zeros((len(order), n_samples))
+    compensations = np.zeros((len(order), n_samples))
+    found = np.zeros(len(order), dtype=bool)
+
+    for line_number, line in enumerate(abundance, 2):
+        gene_id, _, values = line.rstrip("\n").partition("\t")
+        index = owner.get(gene_id)
+        if index is None:
+            continue
+        if index < 0:
+            sys.exit("ERROR: gene {0} is found more than once in the abundance table (line {1})".format(gene_id, line_number))
+        owner[gene_id] = -1
+        values = np.array([float(value) for value in values.split("\t")])
+        if len(values) != n_samples:
+            sys.exit("ERROR: line {0} of the abundance table has {1} values for {2} samples".format(line_number, len(values), n_samples))
+        # Neumaier summation, as Python's sum() does for floats.
+        total = sums[index] + values
+        compensations[index] += np.where(np.abs(sums[index]) >= np.abs(values),
+                                         (sums[index] - total) + values,
+                                         (values - total) + sums[index])
+        sums[index] = total
+        found[index] = True
+    sys.stderr.write("Completed summing the gene abundance table\n")
+
+    out.write("\t".join(header) + "\n")
+    finite = np.isfinite(compensations) & (compensations != 0)
+    for index, annotation in enumerate(order):
+        if found[index]:
+            row = np.where(finite[index], sums[index] + compensations[index], sums[index])
+            out.write(annotation + "\t" + "\t".join(map(str, row.tolist())) + "\n")
+
+
+def pfam_rows(handle):
+    """(Pfam accession, gene_id) of each line of the parsed hmmsearch table (space-delimited)."""
+    for row in csv.reader(handle, delimiter=" "):
+        if "#" not in row:
+            yield row[1], row[2]
+
 
 def main(arguments):
- 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('-b', '--infile-pfam', help="Input file", type=argparse.FileType('r'))
-    parser.add_argument('-g', '--infile-gene-abundance', help="Input file", type=argparse.FileType('r'))
-    
+    parser.add_argument('-b', '--infile-pfam', help="Parsed hmmsearch output against Pfam-A", type=argparse.FileType('r'))
+    parser.add_argument('-g', '--infile-gene-abundance', help="Gene abundance table (genes x samples)", type=argparse.FileType('r'))
     args = parser.parse_args(arguments)
-    infile_pfam = os.path.abspath(args.infile_pfam.name)
-    infile_gene_abundance = os.path.abspath(args.infile_gene_abundance.name)
-    sys.stderr.write(infile_pfam + "\n")
-    sys.stderr.write(infile_gene_abundance + "\n")
-     
-    sys.stderr.write(str(args))
+    sys.stderr.write(str(args) + "\n")
 
-    # First parse blastp table.
-    #print gene_abundance_dict
-    fhand=open(infile_pfam, "r")
-    #reader=csv.DictReader(fhand, delimiter="\t")
-    reader=csv.reader(fhand, delimiter=" ")
-    #gene_abundance_dict2 = gene_abundance_dict.copy()
+    sum_by_annotation(pfam_rows(args.infile_pfam), args.infile_gene_abundance, "PFAM", sys.stdout)
 
-    hash_pfam = defaultdict(list)
-    hash_genes = defaultdict(list)
-    p = re.compile(r"(PF\d+\.\d+)")
-
-    for row in reader:
-        if "#" not in row:
-        
-            gene_id  = row[2]
-            pfam     = row[1]
-            #pfam     = p.search(pfam)
-            #pfam     = pfam.group(1)
-            #sys.stderr.write("pfam:" + pfam + "\n")
-            #sys.stderr.write("pfam:" + pfam + "\n")
-
-            #hash_pfam[ko_id + "--" + definition].append(gene_id)
-            hash_pfam[pfam].append(gene_id)
-            hash_genes[gene_id] = ""
-        #sys.stderr.write(ko_id + "\t" + definition + "\t" + gene_id + "\n")
-
-    #pprint.pprint(hash_pfam)
-    #exit(0)
-
-    sys.stderr.write("Completed hashing parsed PFAM table\n")
-    
-    # Second, go through gene abundance list and store each value in a dict of lists.
-    fhand = open(infile_gene_abundance, "r")
-    gene_abundance_dict = defaultdict(list)
-
-    j = 0;
-    header = ""
-    for line in fhand:
-        if j == 0:
-            line = line.rstrip('\n')
-            row = line.split("\t")
-            row[0] = "PFAM"
-            header = "\t".join(row);
-            #header = line
-        else:    
-            line = line.rstrip('\n')
-            row = line.split("\t")
-            gene_id = row[0]
-            if gene_id in hash_genes:
-                value_list = row[1:len(row)]
-                gene_abundance_dict[gene_id] = value_list
-        
-        j = j + 1
-   
-    #sys.stderr.write("header: " + header + "\n")
-    #pprint.pprint(gene_abundance_dict)
-    #exit(0)
-    
-    sys.stderr.write("Completed hashing gene abundance table\n")
-    
-    print(header)
-
-    #once blastp file has been parsed, loop through its hash_pfam.
-    #for k in iter(d.keys())
-    #for ko in hash_pfam.iterkeys():
-    for pfam in iter(hash_pfam.keys()):
-        # get gene id
-        gene_ids = map(str, hash_pfam[pfam])
-        #pprint.pprint(hash_pfam[pfam])
-        # then add all values in gene_abundance_dict
-        #sys.stderr.write("gene_ids: " + str(gene_ids) + "\n")
-        list_of_lists = []
-
-        i = 0;
-        curr_list = []
-
-        # First get all genes associated with that curr K orthology
-        for gene_id in gene_ids:
-            #if gene_id in gene_abundance_dict.keys():
-            #print gene_id
-            curr_list = list(map(float, gene_abundance_dict[gene_id]))
-            #sys.stderr.write("curr_list inside : " + str(gene_abundance_dict[gene_id]) + "\n")
-            # make sure that curr list is not empty. Faster to check empty list than to check for existence of key in huge hash.
-            if len(list(curr_list)) != 0:
-                list_of_lists.append(curr_list)
-            
-            del gene_abundance_dict[gene_id] # delete element found, because in the end, we'll print all elements not found.
-            i = i + 1
-             #else: # If does not exists. Still incude in gene list but with dummy KO (i.e. NA) values.
-             #   curr_list = map(float, gene_abundance_dict[gene_id])
-             #   curr_list = 
-        #sys.stderr.write("curr_list: " + str(list_of_lists) + "\n")
-
-        if i > 1:
-            curr_sum = [sum(x) for x in zip(*list_of_lists)]
-
-            #sys.stderr.write("curr_sum: " + str(curr_sum) + "\n")
-            #curr_sum = []
-            #k = 0
-            #for this_list in list_of_lists:
-            #    if k == 0:
-            #        curr_sum = this_list
-            #        #print curr_sum
-            #    else:
-            #        curr_sum = np.sum([curr_sum, this_list], axis=0)
-            #        #print curr_sum
-            #    k = k + 1
-
-            sys.stdout.write(pfam + "\t")
-            print("\t".join(map(str, curr_sum)))
-            #print "\t".join(str(curr_sum)[0])
-        else:
-            if not curr_list:
-                x=1
-            else:
-                sys.stdout.write(pfam + "\t")
-                print("\t".join(map(str, curr_list)))
-
-    # Finally print gene_ids not found (not ided by blastp).
-    #for gene_id in gene_abundance_dict2:
-    #    curr_value = map(float, gene_abundance_dict[gene_id])
-    #    ## Still not sure if we should print values without annotation... For now we won't...
-    #    #print gene_id + "_NULL_KEGG\t" + "\t".join(map(str, curr_value))
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))
-
-
