@@ -46,6 +46,8 @@ if ($help) { print $usage; exit; }
 
 my @infiles1 = split(/,/, $logs); 
 my @infiles2 = split(/,/, $ids);
+# Samples are written in the order of --ids, not in hash order, which changes from one run to the next.
+my @order = @infiles2;
 
 my %hash1;
 foreach my $file (@infiles1){
@@ -82,7 +84,9 @@ foreach my $file (@infiles1){
 #print STDERR Dumper(\%hash1);
 
 print STDOUT "sampleName\tTOTAL\tMATCH\tRATIO\n";
-for my $key (keys %hash1){
+my %printed;
+for my $key (@order){
+   next if(!exists $hash1{$key} || $printed{$key}++);
    print STDOUT $key."\t";
    print STDOUT $hash1{$key}{TOTAL}."\t";
    print STDOUT $hash1{$key}{MATCH}."\t";

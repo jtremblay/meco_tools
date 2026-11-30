@@ -138,8 +138,18 @@ close(IN);
 
 # Print final table
 
+# Genes are written sorted by name, numbers compared as numbers (gene_id_2 before gene_id_10): hash
+# order changes from one run to the next, and the order of the input depends on how its parts were
+# concatenated.
+sub natural_key {
+    my ($id) = @_;
+    $id =~ s/(\d+)/sprintf("%09d%s", length($1), $1)/ge;
+    return $id;
+}
+my @gene_ids = map { $_->[1] } sort { $a->[0] cmp $b->[0] } map { [natural_key($_), $_] } keys %hash;
+
 print STDOUT "#query\tkegg_gene_id\tKO_id\tNAME\tENTRY\tDEFINITION\tPATHWAY_ID\tPATHWAY_DESC\tMODULE_ID\tMODULE_DESC\tevalue\n";
-for my $gene_id (keys %hash){
+for my $gene_id (@gene_ids){
    my $kegg_gene_id = ""; # gene_id is not available with kofamscan
 
    print STDOUT $gene_id."\t".$kegg_gene_id;

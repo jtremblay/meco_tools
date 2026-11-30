@@ -52,6 +52,9 @@ $min = 1 unless($min);
 my @basenames;
 my %hash;
 my %hash_tpm;
+# Rows are written in the order of the first input file (CoverM keeps the order of the reference
+# fasta), not in hash order, which changes from one run to the next.
+my @order;
 my @infiles = split(/,/, $infiles);
 
 for my $infile (@infiles){
@@ -72,6 +75,7 @@ for my $infile (@infiles){
         }else{
             $hash{$row[0]} = $row[1];
             $hash_tpm{$row[0]} = $row[2];
+            push(@order, $row[0]);
         }
     }
     close(IN);
@@ -81,7 +85,7 @@ for my $infile (@infiles){
 #print STDERR join("\t", @basenames)."\n";
 
 print STDOUT "feature_id\t".join("\t", @basenames)."\n";
-for my $gene_id (keys %hash) {
+for my $gene_id (@order) {
     # here we could put a filter in gene abundance. Like say only keep genes having total counts >= 10.
     my @values = split(/\t/, $hash{$gene_id});
     my $total = eval join '+', @values;
@@ -92,7 +96,7 @@ for my $gene_id (keys %hash) {
 }
 
 print OUT "feature_id\t".join("\t", @basenames)."\n";
-for my $gene_id (keys %hash_tpm) {
+for my $gene_id (@order) {
     my @values = split(/\t/, $hash_tpm{$gene_id});
     my $total = eval join '+', @values;
     if($total >= $min){

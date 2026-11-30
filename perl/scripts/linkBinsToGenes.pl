@@ -87,7 +87,16 @@ close(IN);
 
 #exit;
 
-foreach my $bin (keys %hash_bin_to_contig) {
+# Bins are written sorted by name, numbers compared as numbers (metabat2.2 before metabat2.10), not in
+# hash order, which changes from one run to the next. Contigs and genes keep the order of the inputs.
+sub natural_key {
+    my ($id) = @_;
+    $id =~ s/(\d+)/sprintf("%09d%s", length($1), $1)/ge;
+    return $id;
+}
+my @bins = map { $_->[1] } sort { $a->[0] cmp $b->[0] } map { [natural_key($_), $_] } keys %hash_bin_to_contig;
+
+foreach my $bin (@bins) {
    if(exists $hash_bin{$bin}){
       my $contigs = $hash_bin_to_contig{$bin};
       my @contigs = split(/;/, $contigs);
